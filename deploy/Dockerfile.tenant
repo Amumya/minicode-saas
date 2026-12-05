@@ -2,22 +2,25 @@
 #
 # It builds the public minicode package from a pinned Git ref and runs the
 # unmodified HTTP service. Each tenant gets its own workspace volume and Redis
-# database supplied by the orchestrator.
+# container supplied by the orchestrator.
 FROM python:3.12-slim
 
 ARG MINICODE_REPO=https://github.com/Amumya/minicode.git
 ARG MINICODE_REF=main
-# 可按需覆盖，例如 --build-arg PIP_INDEX_URL=https://pypi.org/simple
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+# 默认使用官方源；国内构建可覆盖，例如：
+#   --build-arg DEBIAN_MIRROR=mirrors.tencentyun.com
+#   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG DEBIAN_MIRROR=deb.debian.org
+ARG PIP_INDEX_URL=https://pypi.org/simple
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_INDEX_URL=${PIP_INDEX_URL}
 
-# 腾讯云/国内构建时 apt 官方源很慢；换镜像。Deploy outside China 可删掉这一层。
+# 默认就是 deb.debian.org；国内构建可通过 DEBIAN_MIRROR 换成镜像。
 RUN sed -i \
-    -e 's|deb.debian.org|mirrors.tencentyun.com|g' \
-    -e 's|security.debian.org|mirrors.tencentyun.com|g' \
+    -e "s|deb.debian.org|${DEBIAN_MIRROR}|g" \
+    -e "s|security.debian.org|${DEBIAN_MIRROR}|g" \
     /etc/apt/sources.list.d/debian.sources
 
 RUN apt-get update \

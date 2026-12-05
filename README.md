@@ -52,6 +52,20 @@ docker build \
 
 生产环境请固定 `MINICODE_REF` 到 commit/tag。
 
+国内服务器如果 apt/PyPI 慢，可以覆盖构建源：
+
+```bash
+docker build -f deploy/Dockerfile.tenant \
+  --build-arg MINICODE_REF=main \
+  --build-arg DEBIAN_MIRROR=mirrors.tencentyun.com \
+  --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+  -t minicode-tenant:latest .
+```
+
+海外服务器用默认的 `deb.debian.org` / `pypi.org` 即可。
+
+> 2C2G 服务器建议 `SAAS_TENANT_MEMORY=1g`，并加 2GB swap；不要同时跑多个租户。
+
 ### 3. 配置
 
 ```bash
