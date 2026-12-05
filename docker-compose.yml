@@ -1,0 +1,61 @@
+name: minicode-saas
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.gateway
+    env_file:
+      - .env
+    environment:
+      SAAS_DATA_DIR: /data
+      SAAS_DATABASE_PATH: /data/saas.db
+      SAAS_TENANT_NETWORK: minicode-saas
+      SAAS_REDIS_URL_TEMPLATE: redis://redis:6379/{db}
+      SAAS_TENANT_IMAGE: ${SAAS_TENANT_IMAGE:-minicode-tenant:latest}
+      SAAS_COOKIE_SECURE: ${SAAS_COOKIE_SECURE:-true}
+    volumes:
+      - saas-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      redis:
+        condition: service_started
+    networks:
+      - saas
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - saas
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SAAS_DOMAIN: ${SAAS_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - gateway
+    networks:
+      - saas
+    restart: unless-stopped
+
+volumes:
+  saas-data:
+  redis-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  saas:
+    name: minicode-saas

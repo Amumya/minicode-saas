@@ -1,0 +1,50 @@
+import time
+
+import pytest
+
+from minicode_saas.db import Database, TenantLimitError
+from minicode_saas.security import hash_password, token_hash
+
+
+def make_db(tmp_path):
+    db = Database(tmp_path / "saas.db")
+    db.initialize()
+    return db
+
+
+def test_user_and_session_roundtrip(tmp_path):
+    db = make_db(tmp_path)
+    user = db.create_user("A@Example.com", hash_password("password123"))
+    assert user.email == "a@example.com"
+    assert db.get_user_by_email("a@example.com").id == user.id
+
+    db.create_session(user.id, token_hash("raw"), int(time.time()) + 60)
+    assert db.get_session_user(token_hash("raw")).id == user.id
+    assert db.get_session_user(token_hash("wrong")) is None
+
+
+def test_expired_session_is_rejected(tmp_path):
+    db = make_db(tmp_path)
+    user = db.create_user("a@example.com", hash_password("password123"))
+    db.create_session(user.id, token_hash("raw"), int(time.time()) - 1)
+    assert db.get_session_user(token_hash("raw")) is None
+
+
+def test_duplicate_email_is_rejected(tmp_path):
+    db = make_db(tmp_path)
+    db.create_user("a@example.com", hash_password("password123"))
+    with pytest.raises(ValueError):
+        db.create_user("A@example.com", hash_password("password123"))
+
+
+def test_tenant_redis_db_allocation(tmp_path):
+    db = make_db(tmp_path)
+    user_a = db.create_user("a@example.com", hash_password("password123"))
+    user_b = db.create_user("b@example.com", hash_password("password123"))
+    tenant_a = db.create_tenant(user_a.id, "tenant-a", "ws-a", "token-a", max_redis_db=2)
+    tenant_b = db.create_tenant(user_b.id, "tenant-b", "ws-b", "token-b", max_redis_db=2)
+    assert {tenant_a.redis_db, tenant_b.redis_db} == {0, 1}
+
+    user_c = db.create_user("c@example.com", hash_password("password123"))
+    with pytest.raises(TenantLimitError):
+        db.create_tenant(user_c.id, "tenant-c", "ws-c", "token-c", max_redis_db=2)
