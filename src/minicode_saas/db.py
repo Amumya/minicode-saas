@@ -1,8 +1,7 @@
 """SQLite state for users, sessions, and tenant containers.
 
-The gateway is intentionally a single process in the MVP. SQLite with WAL and
-short connections is enough for account/session/tenant metadata; user files
-never go through this database.
+User files and provider keys never go through this database. Workspace data is
+in per-tenant Docker volumes; provider keys are in a separate 0600 secret store.
 """
 
 from __future__ import annotations
@@ -12,10 +11,6 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-
-
-class TenantLimitError(RuntimeError):
-    """No free Redis database index for a new tenant."""
 
 
 @dataclass(frozen=True)
@@ -35,6 +30,19 @@ class Tenant:
     internal_token: str
     status: str
     created_at: int
+    last_active_at: int
+
+
+@dataclass(frozen=True)
+class TenantRow:
+    """Admin view: user + tenant fields."""
+    user_id: int
+    email: str
+    status: str
+    container_name: str
+    redis_db: int
+    created_at: int
+    last_active_at: int
 
 
 SCHEMA = """
@@ -59,7 +67,8 @@ CREATE TABLE IF NOT EXISTS tenants (
     redis_db INTEGER NOT NULL UNIQUE,
     internal_token TEXT NOT NULL,
     status TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    last_active_at INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -87,6 +96,14 @@ class Database:
     def initialize(self) -> None:
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(tenants)").fetchall()
+            }
+            if "last_active_at" not in columns:
+                connection.execute(
+                    "ALTER TABLE tenants ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0"
+                )
 
     # ---------------------------------------------------------------- users/sessions
 
@@ -158,7 +175,6 @@ class Database:
         container_name: str,
         workspace_volume: str,
         internal_token: str,
-        max_redis_db: int = 16,
     ) -> Tenant:
         existing = self.get_tenant(user_id)
         if existing is not None:
@@ -166,20 +182,13 @@ class Database:
 
         now = int(time.time())
         with self._connect() as connection:
-            # Serialize allocation of the small Redis DB namespace.
             connection.execute("BEGIN IMMEDIATE")
-            used = {
-                int(row["redis_db"])
-                for row in connection.execute("SELECT redis_db FROM tenants").fetchall()
-            }
-            redis_db = next((i for i in range(max_redis_db) if i not in used), None)
-            if redis_db is None:
-                raise TenantLimitError("租户数量已达上限（Redis DB 用尽）")
+            # redis_db 只为兼容旧表结构保留；新架构每个租户有独立 Redis 容器。
             connection.execute(
                 "INSERT INTO tenants(user_id, container_name, workspace_volume, "
-                "redis_db, internal_token, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'provisioning', ?)",
-                (user_id, container_name, workspace_volume, redis_db, internal_token, now),
+                "redis_db, internal_token, status, created_at, last_active_at) "
+                "VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?)",
+                (user_id, container_name, workspace_volume, user_id, internal_token, now, now),
             )
         tenant = self.get_tenant(user_id)
         assert tenant is not None
@@ -190,6 +199,38 @@ class Database:
             connection.execute(
                 "UPDATE tenants SET status = ? WHERE user_id = ?", (status, user_id)
             )
+
+    def touch_tenant(self, user_id: int, at: int | None = None) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE tenants SET last_active_at = ? WHERE user_id = ?",
+                (int(at if at is not None else time.time()), user_id),
+            )
+
+    def list_tenants(self) -> list[Tenant]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT * FROM tenants ORDER BY created_at").fetchall()
+        return [_tenant(row) for row in rows]
+
+    def list_tenant_rows(self) -> list[TenantRow]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT users.id AS user_id, users.email AS email, tenants.* "
+                "FROM tenants JOIN users ON users.id = tenants.user_id "
+                "ORDER BY tenants.created_at"
+            ).fetchall()
+        return [
+            TenantRow(
+                user_id=int(row["user_id"]),
+                email=str(row["email"]),
+                status=str(row["status"]),
+                container_name=str(row["container_name"]),
+                redis_db=int(row["redis_db"]),
+                created_at=int(row["created_at"]),
+                last_active_at=int(row["last_active_at"]),
+            )
+            for row in rows
+        ]
 
     def delete_user(self, user_id: int) -> None:
         with self._connect() as connection:
@@ -214,4 +255,5 @@ def _tenant(row: sqlite3.Row) -> Tenant:
         internal_token=str(row["internal_token"]),
         status=str(row["status"]),
         created_at=int(row["created_at"]),
+        last_active_at=int(row["last_active_at"]),
     )

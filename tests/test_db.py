@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from minicode_saas.db import Database, TenantLimitError
+from minicode_saas.db import Database
 from minicode_saas.security import hash_password, token_hash
 
 
@@ -37,14 +37,19 @@ def test_duplicate_email_is_rejected(tmp_path):
         db.create_user("A@example.com", hash_password("password123"))
 
 
-def test_tenant_redis_db_allocation(tmp_path):
+def test_tenant_touch_and_admin_rows(tmp_path):
     db = make_db(tmp_path)
     user_a = db.create_user("a@example.com", hash_password("password123"))
     user_b = db.create_user("b@example.com", hash_password("password123"))
-    tenant_a = db.create_tenant(user_a.id, "tenant-a", "ws-a", "token-a", max_redis_db=2)
-    tenant_b = db.create_tenant(user_b.id, "tenant-b", "ws-b", "token-b", max_redis_db=2)
-    assert {tenant_a.redis_db, tenant_b.redis_db} == {0, 1}
+    tenant_a = db.create_tenant(user_a.id, "tenant-a", "ws-a", "token-a")
+    tenant_b = db.create_tenant(user_b.id, "tenant-b", "ws-b", "token-b")
+    assert tenant_a.user_id == user_a.id
+    assert tenant_b.redis_db != tenant_a.redis_db
 
-    user_c = db.create_user("c@example.com", hash_password("password123"))
-    with pytest.raises(TenantLimitError):
-        db.create_tenant(user_c.id, "tenant-c", "ws-c", "token-c", max_redis_db=2)
+    old = int(time.time()) - 100
+    db.touch_tenant(user_a.id, old)
+    assert db.get_tenant(user_a.id).last_active_at == old
+
+    rows = db.list_tenant_rows()
+    assert [row.email for row in rows] == ["a@example.com", "b@example.com"]
+    assert rows[0].last_active_at == old
